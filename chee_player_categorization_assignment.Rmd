@@ -1,0 +1,797 @@
+---
+title: "Chicago Bulls Roster Construction Analysis"
+author: "Daniel Chee"
+output: html_document
+---
+
+```{r setup, message=FALSE, warning=FALSE}
+
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(scales)
+library(ISAR)
+library(teamcolors)
+library(janitor)
+library(hoopR)
+library(stringr)
+library(ggrepel)
+
+# Bulls color palette
+bulls_red  <- "#CE1141"
+bulls_black <- "#000000"
+bulls_gray <- "gray75"
+
+team_abbrev <- "CHI"
+
+```
+
+
+```{r build-dataset}
+
+nba_team_games_2025 <- nba_games_2025 |>
+  left_join(
+    nba_adv_team_2025,
+    by = c("team_id", "team_abbreviation", "game_id", "min")
+  ) |>
+  left_join(
+    nba_ff_team_2025,
+    by = c("team_id", "team_abbreviation", "game_id", "min")
+  ) |>
+  mutate(
+    win = ifelse(plus_minus > 0, 1, 0),
+    efg = efg_pct.x,
+    tov_pct = tm_tov_pct.x / 100,
+    oreb_pct = oreb_pct.x,
+    ftr = fta_rate,
+    game_date = as.Date(game_date)
+  ) |>
+  select(
+    game_id, game_date, season_id, team_id, team_abbreviation,
+    plus_minus, win, efg, tov_pct, oreb_pct, ftr,
+    pts, fgm, fg3m, fga, fta, tov, oreb, dreb, poss
+  ) |>
+  na.omit()
+
+glimpse(nba_team_games_2025)
+
+```
+
+
+
+```{r four-factor-summary}
+
+team_ff_summary_2025 <- nba_team_games_2025 |>
+  group_by(team_abbreviation) |>
+  summarise(
+    games = n(),
+    wins = sum(win),
+    win_pct = mean(win),
+    efg = mean(efg),
+    tov_pct = mean(tov_pct),
+    oreb_pct = mean(oreb_pct),
+    ftr = mean(ftr),
+    .groups = "drop"
+  )
+
+team_ff_summary_2025
+
+league_avg_2025 <- team_ff_summary_2025 |>
+  summarise(
+    avg_efg = mean(efg, na.rm = TRUE),
+    avg_tov_pct = mean(tov_pct, na.rm = TRUE),
+    avg_oreb_pct = mean(oreb_pct, na.rm = TRUE),
+    avg_ftr = mean(ftr, na.rm = TRUE)
+  )
+
+
+team_ff_rank_2025 <- team_ff_summary_2025 |>
+  mutate(
+    efg_rank = min_rank(desc(efg)),
+    tov_rank = min_rank(tov_pct),
+    oreb_rank = min_rank(desc(oreb_pct)),
+    ftr_rank = min_rank(desc(ftr))
+  ) |>
+  arrange(desc(win_pct))
+
+team_ff_rank_2025
+
+chi_ff_2025 <- team_ff_rank_2025 |>
+  filter(team_abbreviation == team_abbrev)
+
+chi_ff_2025
+
+```
+
+
+```{r factor-rankings}
+
+team_ff_rank_2025 <- team_ff_summary_2025 |>
+  mutate(
+    efg_rank = min_rank(desc(efg)),
+    tov_rank = min_rank(tov_pct),
+    oreb_rank = min_rank(desc(oreb_pct)),
+    ftr_rank = min_rank(desc(ftr))
+  )
+
+chi_ff_2025 <- team_ff_rank_2025 |>
+  filter(team_abbreviation == team_abbrev)
+
+chi_ff_2025
+
+
+chi_compare_cleveland <- tibble(
+  factor = c("eFG%", "TOV%", "OREB%", "FTR"),
+  CHI = c(
+    chi_ff_2025$efg,
+    chi_ff_2025$tov_pct,
+    chi_ff_2025$oreb_pct,
+    chi_ff_2025$ftr
+  ),
+  `League Avg` = c(
+    league_avg_2025$avg_efg,
+    league_avg_2025$avg_tov_pct,
+    league_avg_2025$avg_oreb_pct,
+    league_avg_2025$avg_ftr
+  )
+)
+```
+
+```{r four-factor-visual}
+
+ggplot(chi_compare_cleveland, aes(y = factor)) +
+  geom_segment(
+    aes(x = `League Avg`, xend = CHI, yend = factor),
+    color = "gray60",
+    linewidth = 1
+  ) +
+  geom_point(
+    aes(x = `League Avg`),
+    color = bulls_black,
+    size = 3
+  ) +
+  geom_point(
+    aes(x = CHI),
+    color = bulls_red,
+    size = 3.8
+  ) +
+  geom_text(
+    aes(x = `League Avg`, label = sprintf("%.2f", `League Avg`)),
+    color = bulls_black,
+    nudge_y = 0.18,
+    size = 3.5
+  ) +
+  geom_text(
+    aes(x = CHI, label = sprintf("%.2f", CHI)),
+    color = bulls_red,
+    nudge_y = -0.18,
+    size = 3.5,
+    fontface = "bold"
+  ) +
+  labs(
+    title = "Chicago vs League Average: Four Factors",
+    x = "Value",
+    y = NULL,
+    caption = "Black = League Average | Red = Chicago Bulls"
+  ) +
+  theme_bw() +
+  theme(
+    plot.title = element_text(face = "bold"),
+    axis.text.y = element_text(face = "bold")
+  )
+
+
+```
+
+```{r logistic-model}
+
+ff_glm_2025 <- glm(
+  win ~ efg + oreb_pct + tov_pct + ftr,
+  data = nba_team_games_2025,
+  family = "binomial"
+)
+
+summary(ff_glm_2025)
+
+```
+
+```{r expected-wins}
+
+nba_team_games_2025 <- nba_team_games_2025 |>
+  mutate(pred_win_prob = predict(ff_glm_2025, type = "response"))
+
+team_expected_wins_2025 <- nba_team_games_2025 |>
+  group_by(team_abbreviation) |>
+  summarise(
+    actual_wins = sum(win),
+    expected_wins = sum(pred_win_prob),
+    .groups = "drop"
+  )
+
+team_expected_wins_2025
+
+ggplot(team_expected_wins_2025,
+       aes(x = expected_wins, y = actual_wins)) +
+
+  geom_point(color = "gray60", size = 2.5) +
+
+  geom_text(
+    data = subset(team_expected_wins_2025, team_abbreviation != "CHI"),
+    aes(label = team_abbreviation),
+    color = "gray35",
+    size = 3,
+    nudge_y = 0.7
+  ) +
+
+  geom_point(
+    data = subset(team_expected_wins_2025, team_abbreviation == "CHI"),
+    color = bulls_red,
+    size = 4
+  ) +
+
+  geom_text(
+    data = subset(team_expected_wins_2025, team_abbreviation == "CHI"),
+    aes(label = team_abbreviation),
+    color = bulls_red,
+    fontface = "bold",
+    size = 3.5,
+    nudge_y = 1.2
+  ) +
+
+  geom_abline(
+    slope = 1,
+    intercept = 0,
+    linetype = "dashed",
+    color = bulls_black
+  ) +
+
+  labs(
+    title = "Actual Wins vs Expected Wins from Four Factors Model",
+    x = "Expected Wins",
+    y = "Actual Wins"
+  ) +
+
+  theme_bw()
+
+
+
+```
+
+```{r four factors plot}
+
+# eFG
+ggplot(team_ff_summary_2025, aes(x = efg)) +
+  geom_density(fill = bulls_gray, color = bulls_black, alpha = 0.8) +
+  geom_vline(
+    xintercept = chi_ff_2025$efg,
+    linetype = "dashed",
+    linewidth = 1,
+    color = bulls_red
+  ) +
+  annotate(
+    "text",
+    x = chi_ff_2025$efg,
+    y = 20,   # adjust if needed
+    label = "CHI",
+    color = bulls_red,
+    fontface = "bold",
+    vjust = -0.5
+  ) +
+  labs(
+    title = "CHI Effective Field Goal % vs NBA Distribution",
+    x = "eFG%",
+    y = "Density"
+  ) +
+  theme_bw()
+
+# TOV%
+ggplot(team_ff_summary_2025, aes(x = tov_pct)) +
+  geom_density(fill = bulls_gray, color = bulls_black, alpha = 0.8) +
+  geom_vline(
+    xintercept = chi_ff_2025$tov_pct,
+    linetype = "dashed",
+    linewidth = 1,
+    color = bulls_red
+  ) +
+  annotate(
+    "text",
+    x = chi_ff_2025$tov_pct,
+    y = 36,
+    label = "CHI",
+    color = bulls_red,
+    fontface = "bold",
+    vjust = -0.5
+  ) +
+  labs(
+    title = "CHI Turnover % vs NBA Distribution",
+    x = "Turnover %",
+    y = "Density"
+  ) +
+  theme_bw()
+
+# OREB%
+ggplot(team_ff_summary_2025, aes(x = oreb_pct)) +
+  geom_density(fill = bulls_gray, color = bulls_black, alpha = 0.8) +
+  geom_vline(
+    xintercept = chi_ff_2025$oreb_pct,
+    linetype = "dashed",
+    linewidth = 1,
+    color = bulls_red
+  ) +
+  annotate(
+    "text",
+    x = chi_ff_2025$oreb_pct,
+    y = 15.5,
+    label = "CHI",
+    color = bulls_red,
+    fontface = "bold",
+    vjust = -0.5
+  ) +
+  labs(
+    title = "CHI Offensive Rebound % vs NBA Distribution",
+    x = "Offensive Rebound %",
+    y = "Density"
+  ) +
+  theme_bw()
+
+# FTR
+ggplot(team_ff_summary_2025, aes(x = ftr)) +
+  geom_density(fill = bulls_gray, color = bulls_black, alpha = 0.8) +
+  geom_vline(
+    xintercept = chi_ff_2025$ftr,
+    linetype = "dashed",
+    linewidth = 1,
+    color = bulls_red
+  ) +
+  annotate(
+    "text",
+    x = chi_ff_2025$ftr,
+    y = 24,
+    label = "CHI",
+    color = bulls_red,
+    fontface = "bold",
+    vjust = -0.5
+  ) +
+  labs(
+    title = "CHI Free Throw Rate vs NBA Distribution",
+    x = "Free Throw Rate",
+    y = "Density"
+  ) +
+  theme_bw()
+
+```
+
+```{r expected-wins-plot}
+
+nba_team_games_2025_std <- nba_team_games_2025 |>
+  mutate(
+    efg_z = as.numeric(scale(efg)),
+    oreb_pct_z = as.numeric(scale(oreb_pct)),
+    tov_pct_z = as.numeric(scale(tov_pct)),
+    ftr_z = as.numeric(scale(ftr))
+  )
+
+ff_glm_std_2025 <- glm(
+  win ~ efg_z + oreb_pct_z + tov_pct_z + ftr_z,
+  data = nba_team_games_2025_std,
+  family = "binomial"
+)
+
+
+# 12. Predict win probabilities for each game
+
+nba_team_games_2025 <- nba_team_games_2025 |>
+  mutate(
+    pred_win_prob = predict(ff_glm_2025, type = "response")
+  )
+
+
+# 13. Compute actual vs expected wins by team
+
+team_expected_wins_2025 <- nba_team_games_2025 |>
+  group_by(team_abbreviation) |>
+  summarise(
+    actual_wins = sum(win),
+    expected_wins = sum(pred_win_prob),
+    diff = actual_wins - expected_wins,
+    .groups = "drop"
+  ) |>
+  arrange(desc(actual_wins))
+
+
+# Your team only
+chi_expected_2025 <- team_expected_wins_2025 |>
+  filter(team_abbreviation == team_abbrev)
+
+
+# actual wins vs expected wins
+
+chi_expected_plot_2025 <- tibble(
+  outcome = c("Actual Wins", "Expected Wins"),
+  wins = c(chi_expected_2025$actual_wins,
+           chi_expected_2025$expected_wins)
+)
+
+ggplot(chi_expected_plot_2025,
+       aes(x = outcome, y = wins, fill = outcome)) +
+  geom_col(width = 0.6) +
+  geom_text(
+    aes(label = round(wins, 1)),
+    vjust = -0.4,
+    fontface = "bold",
+    color = bulls_black,
+    size = 4
+  ) +
+  scale_fill_manual(values = c(bulls_red, bulls_black)) +
+  labs(
+    title = "Actual vs Expected Wins: CHI",
+    x = "",
+    y = "Wins"
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+
+```
+
+```{r  Coefficient plot}
+
+
+
+nba_team_games_2025 <- nba_team_games_2025 |>
+  mutate(
+    pred_class = ifelse(pred_win_prob >= 0.5, 1, 0)
+  )
+
+confusion_table <- table(
+  Actual = nba_team_games_2025$win,
+  Predicted = nba_team_games_2025$pred_class
+)
+
+confusion_table
+
+accuracy <- mean(nba_team_games_2025$win == nba_team_games_2025$pred_class)
+accuracy
+
+
+# Coefficient plot data frame
+
+coef_df_2025 <- summary(ff_glm_std_2025)$coefficients |>
+  as.data.frame() |>
+  tibble::rownames_to_column("term") |>
+  rename(
+    estimate = Estimate,
+    std_error = `Std. Error`,
+    z_value = `z value`,
+    p_value = `Pr(>|z|)`
+  ) |>
+  filter(term != "(Intercept)")
+
+coef_df_2025
+
+ggplot(coef_df_2025, aes(x = reorder(term, estimate), y = estimate, fill = estimate > 0)) +
+  geom_col() +
+  geom_text(
+    aes(label = round(estimate, 3)),
+    hjust = ifelse(coef_df_2025$estimate > 0, -0.15, 1.15),
+    color = bulls_black,
+    fontface = "bold",
+    size = 3.5
+  ) +
+  coord_flip() +
+  scale_fill_manual(values = c(bulls_black, bulls_red)) +
+  labs(
+    title = "Standardized Logistic Regression Coefficients",
+    x = "",
+    y = "Coefficient Estimate"
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+
+```
+
+```{r player-data}
+
+player_box_2025 <- load_nba_player_box(seasons = 2025)
+
+```
+
+```{r clustering}
+
+player_season_2025 <- player_box_2025 |>
+  filter(
+    season_type == 2,          # regular season
+    did_not_play == FALSE,
+    minutes > 0
+  ) |>
+  group_by(
+    athlete_id,
+    athlete_display_name,
+    team_abbreviation,
+    athlete_position_abbreviation
+  ) |>
+  summarise(
+    games = n(),
+    games_started = sum(starter, na.rm = TRUE),
+    minutes = sum(minutes, na.rm = TRUE),
+
+    points = sum(points, na.rm = TRUE),
+    rebounds = sum(rebounds, na.rm = TRUE),
+    offensive_rebounds = sum(offensive_rebounds, na.rm = TRUE),
+    defensive_rebounds = sum(defensive_rebounds, na.rm = TRUE),
+    assists = sum(assists, na.rm = TRUE),
+    steals = sum(steals, na.rm = TRUE),
+    blocks = sum(blocks, na.rm = TRUE),
+    turnovers = sum(turnovers, na.rm = TRUE),
+
+    fgm = sum(field_goals_made, na.rm = TRUE),
+    fga = sum(field_goals_attempted, na.rm = TRUE),
+    fg3m = sum(three_point_field_goals_made, na.rm = TRUE),
+    fg3a = sum(three_point_field_goals_attempted, na.rm = TRUE),
+    ftm = sum(free_throws_made, na.rm = TRUE),
+    fta = sum(free_throws_attempted, na.rm = TRUE),
+
+    .groups = "drop"
+  ) |>
+  mutate(
+    mpg = minutes / games,
+
+    pts_per36 = 36 * points / minutes,
+    reb_per36 = 36 * rebounds / minutes,
+    ast_per36 = 36 * assists / minutes,
+    stl_per36 = 36 * steals / minutes,
+    blk_per36 = 36 * blocks / minutes,
+    tov_per36 = 36 * turnovers / minutes,
+
+    efg_pct = ifelse(fga > 0, (fgm + 0.5 * fg3m) / fga, NA_real_),
+    fg3a_rate = ifelse(fga > 0, fg3a / fga, NA_real_),
+    ftr = ifelse(fga > 0, fta / fga, NA_real_),
+    ast_tov_ratio = ifelse(turnovers > 0, assists / turnovers, NA_real_),
+    start_pct = games_started / games
+  )
+
+player_cluster_df_2025 <- player_season_2025 |>
+  filter(
+    games >= 20,
+    minutes >= 500
+  ) |>
+  select(
+    athlete_id,
+    athlete_display_name,
+    team_abbreviation,
+    athlete_position_abbreviation,
+    games,
+    games_started,
+    minutes,
+    mpg,
+    pts_per36,
+    reb_per36,
+    ast_per36,
+    stl_per36,
+    blk_per36,
+    tov_per36,
+    efg_pct,
+    fg3a_rate,
+    ftr,
+    start_pct
+  ) |>
+  na.omit()
+
+
+player_cluster_scaled_2025 <- player_cluster_df_2025 |>
+  select(
+    pts_per36,
+    reb_per36,
+    ast_per36,
+    stl_per36,
+    blk_per36,
+    tov_per36,
+    efg_pct,
+    fg3a_rate,
+    ftr,
+    start_pct
+  ) |>
+  scale()
+  
+
+set.seed(8675)
+
+player_kmeans_2025 <- kmeans(
+  player_cluster_scaled_2025,
+  centers = 4
+)
+
+player_cluster_df_2025 <- player_cluster_df_2025 |>
+  mutate(cluster = player_kmeans_2025$cluster)
+  
+  
+cluster_profiles_2025 <- player_cluster_df_2025 |>
+  group_by(cluster) |>
+  summarise(
+    n_players = n(),
+    pts_per36 = mean(pts_per36),
+    reb_per36 = mean(reb_per36),
+    ast_per36 = mean(ast_per36),
+    stl_per36 = mean(stl_per36),
+    blk_per36 = mean(blk_per36),
+    tov_per36 = mean(tov_per36),
+    efg_pct = mean(efg_pct),
+    fg3a_rate = mean(fg3a_rate),
+    ftr = mean(ftr),
+    start_pct = mean(start_pct),
+    .groups = "drop"
+  )
+
+
+cluster_names <- tibble(
+  cluster = c(1,2,3,4),
+  archetype = c(
+    "1: Role Players",
+    "2: Playmaking Guards",
+    "3: Interior Bigs",
+    "4: Scoring Creators"
+  )
+)
+
+cluster_centers <- player_cluster_df_2025 |>
+  group_by(cluster) |>
+  summarise(
+    ast_per36 = mean(ast_per36),
+    efg_pct = mean(efg_pct),
+    .groups = "drop"
+  ) |>
+  left_join(cluster_names, by = "cluster")
+
+cluster_labels <- c(
+  "1" = "1: Role Players",
+  "2" = "2: Playmaking Guards",
+  "3" = "3: Interior Bigs",
+  "4" = "4: Scoring Creators"
+)
+
+scale_color_manual(
+  values = c(bulls_red, "#1f77b4", "#2ca02c", "#ff7f0e"),
+  labels = cluster_labels,
+  name = "Player Archetype"
+)
+```
+
+
+```{r  archetype-plot}
+
+
+label_players_2025 <- player_cluster_df_2025 |>
+  group_by(cluster) |>
+  slice_max(order_by = minutes, n = 1, with_ties = FALSE) |>
+  ungroup()
+
+
+ggplot(player_cluster_df_2025,
+       aes(x = ast_per36, y = efg_pct, color = factor(cluster))) +
+
+  stat_ellipse(
+    aes(group = factor(cluster)),
+    level = 0.65,
+    linewidth = 1.2,
+    alpha = 0.7
+  ) +
+
+  geom_point(alpha = 0.75, size = 2.5) +
+
+  geom_label_repel(
+    data = label_players_2025,
+    aes(label = athlete_display_name),
+    segment.color = "black",
+    arrow = arrow(length = unit(0.02, "npc"))
+  ) +
+
+  scale_color_discrete(
+    labels = cluster_labels,
+    name = "Player Archetype"
+  ) +
+
+  labs(
+    title = "NBA Player Archetypes (2024-25 Regular Season)",
+    x = "Assists per 36 Minutes",
+    y = "Effective Field Goal %"
+  ) +
+
+  theme_bw()
+
+
+```
+
+```{r bulls archetype-plot}
+
+teams_to_highlight <- c("CHI", "OKC")
+
+chi_players_2025 <- player_cluster_df_2025 |>
+  filter(team_abbreviation == "CHI")
+
+ellipse_players_2025 <- player_cluster_df_2025 |>
+  filter(team_abbreviation %in% teams_to_highlight)
+  
+ggplot(ellipse_players_2025,
+       aes(x = ast_per36, y = efg_pct,color = factor(cluster))) +
+  
+  stat_ellipse(
+    aes(group = factor(cluster)),
+    level = 0.65,
+    linewidth = 1.2,
+    alpha = 0.7
+  ) +
+  
+  geom_point(color = "gray70", alpha = 0.6, size = 2.5) +
+  
+  geom_point(
+    data = subset(chi_players_2025, team_abbreviation = "CHI"),
+    color = bulls_red,
+    size = 3.5
+  ) +
+  
+  geom_text(
+    data = subset(chi_players_2025, team_abbreviation = "CHI" ),
+    aes(label = athlete_display_name),
+    color = bulls_red,
+    fontface = "bold",
+    nudge_y = 0.01,
+    size = 3
+  ) +
+  
+  labs(
+    title = "Chicago Bulls Players in NBA Archetype Space",
+    x = "Assists per 36 Minutes",
+    y = "Effective Field Goal %"
+  ) +
+  
+  theme_bw()
+
+
+
+```
+
+```{r bulls-clustering}
+chi_clusters_2025 <- player_cluster_df_2025 |>
+  filter(team_abbreviation == "CHI") |>
+  arrange(cluster, desc(minutes)) |>
+  select(
+    athlete_display_name,
+    athlete_position_abbreviation,
+    cluster,
+    games,
+    minutes,
+    pts_per36,
+    reb_per36,
+    ast_per36,
+    efg_pct,
+    fg3a_rate,
+    ftr,
+    start_pct
+  )
+
+chi_clusters_2025
+
+
+league_cluster_counts <- player_cluster_df_2025 |>
+  count(cluster)
+
+chi_cluster_counts <- player_cluster_df_2025 |>
+  filter(team_abbreviation == "CHI") |>
+  count(cluster)
+
+ggplot(league_cluster_counts,
+       aes(x = factor(cluster), y = n)) +
+  geom_col(fill = "gray70") +
+  geom_col(
+    data = chi_cluster_counts,
+    aes(x = factor(cluster), y = n),
+    fill = bulls_red
+  ) +
+  labs(
+    title = "Chicago Player Archetype Distribution vs League",
+    x = "Cluster",
+    y = "Number of Players"
+  ) +
+  theme_bw()
+  
+
+```
