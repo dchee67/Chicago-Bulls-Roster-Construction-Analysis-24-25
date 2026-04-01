@@ -1,2 +1,2 @@
 # Chicago-Bulls-Roster-Construction-Analysis-24-25
-Player evaluation analysis of the 2024-25 NBA season using hoopR box score data.
+Player evaluation analysis of the 2024-25 NBA season using hoopR box score data. Applied k-means clustering to classify NBA players into four archetypes (Role Players, Playmaking Guards, Interior Bigs, Scoring Creators) based on per-36 minute stats and shooting metrics. Used logistic regression to model win probability via the Four Factors framework, and mapped Chicago Bulls roster construction against league-wide archetype distributions.
